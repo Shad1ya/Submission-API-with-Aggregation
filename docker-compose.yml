@@ -1,0 +1,63 @@
+name: submissions-demo
+
+services:
+  postgres:
+    image: postgres:16
+    # "logical" makes Postgres's change log readable by Flink.
+    command: postgres -c wal_level=logical
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: submissions
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/1-init.sql:ro
+      - ./db/init-test-db.sh:/docker-entrypoint-initdb.d/2-init-test-db.sh:ro
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      # -h localhost: only passes once the init scripts have finished.
+      test: pg_isready -h localhost -U app -d submissions
+      interval: 2s
+      retries: 30
+
+  api:
+    build: ./api
+    environment:
+      DATABASE_URL: postgres://app:app@postgres:5432/submissions?pool_max_conns=30
+    ports: ["127.0.0.1:8090:8090"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  jobmanager:
+    build: ./flink
+    image: submissions-demo-flink
+    command: jobmanager
+    environment: &flink-env
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: jobmanager
+        taskmanager.numberOfTaskSlots: 2
+        heartbeat.interval: 2000
+        heartbeat.timeout: 10000
+    ports: ["127.0.0.1:8091:8081"]
+    volumes:
+      - ./flink/sql:/opt/flink/sql:ro
+      - flink-checkpoints:/checkpoints
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  taskmanager:
+    image: submissions-demo-flink
+    pull_policy: never
+    command: taskmanager
+    environment: *flink-env
+    volumes:
+      - flink-checkpoints:/checkpoints
+    depends_on: [jobmanager]
+
+  # Only runs on demand: scripts/loadtest.sh
+  loadtest:
+    build: ./loadtest
+    profiles: [tools]
+
+volumes:
+  postgres-data:
+  flink-checkpoints:
